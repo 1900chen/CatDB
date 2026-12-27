@@ -7,6 +7,7 @@
   3. 输入框回车改为换行（PC 端按物理 Shift+Enter）；
   4. 设置中新增「原字体 ↔ 思源黑体（Noto Sans SC，在线加载）」双向切换（localStorage 持久化）；
   5. 发送历史：每次点击发送键记录一条，可在历史弹窗点击回填（先清空再填充），上限 1~1000 可设置（默认 20），设置里支持一键清空；设置按钮移至右上角状态徽章右侧并缩小。
+  6. PC 端日志：点击发送后打印一条带时间戳的完整发送内容。
 """
 
 import asyncio
@@ -638,7 +639,7 @@ HTML_PAGE = '''<!DOCTYPE html>
             sendBtn.classList.add('sending');
             setTimeout(() => sendBtn.classList.remove('sending'), 150);
             if(ws && ws.readyState === 1) {
-                ws.send(JSON.stringify({ type: 'enter' }));
+                ws.send(JSON.stringify({ type: 'enter', text: sentText }));
                 ws.send(JSON.stringify({ type: 'reset' }));
             }
             if(autoClearTimer) { clearInterval(autoClearTimer); timer.textContent = ''; }
@@ -797,8 +798,13 @@ async def handle_websocket(req):
                     if add_txt: type_text(add_txt); print(f'⌨️ {add_txt}')
                     synced_text = new_txt
                 elif data.get('type') == 'enter':
+                    sent_text = data.get('text', '')
                     press_enter()
-                    print('⏎ 发送 Enter')
+                    print('-' * 50)
+                    print(f'📤 发送内容 [{time.strftime("%H:%M:%S")}]:')
+                    print(sent_text if sent_text else '(空)')
+                    print('⏎ 已按 Enter')
+                    print('-' * 50)
                 elif data.get('type') == 'reset':
                     synced_text = ""
                     pending_strip_punctuation = True  # 清空后下次输入需要检查标点
