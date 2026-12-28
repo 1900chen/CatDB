@@ -7,7 +7,8 @@
   3. 输入框回车改为换行（PC 端按物理 Shift+Enter）；
   4. 设置中新增「原字体 ↔ 思源黑体（Noto Sans SC，在线加载）」双向切换（localStorage 持久化）；
   5. 发送历史：每次点击发送键记录一条，可在历史弹窗点击回填（先清空再填充），上限 1~1000 可设置（默认 20），设置里支持一键清空；设置按钮移至右上角状态徽章右侧并缩小。
-  6. PC 端日志：点击发送后打印一条带时间戳的完整发送内容。
+  6. PC 端日志：点击发送后打印一条带时间戳的完整发送内容；
+  7. 清空按钮联动：手机点「清空」时通过 clear_text 消息删除 PC 端已上屏文本（自动清空、F9 热键、发送键后清空保持原行为）。
 """
 
 import asyncio
@@ -35,6 +36,7 @@ pyautogui.PAUSE = 0
 connected_clients = set()
 client_configs = {}
 synced_text = ""
+onscreen_chars = 0  # 已上屏到 PC 的字符数（供「清空」按钮回退删除）
 main_loop = None
 typing_in_progress = False
 rebase_triggered = False  # 标记是否已触发增量模式，避免重复触发
@@ -446,7 +448,7 @@ HTML_PAGE = '''<!DOCTYPE html>
                 <li style="margin-bottom:8px"><b>基本用法：</b>在横线纸上语音或打字，文字会实时“飞”到电脑光标处。</li>
                 <li style="margin-bottom:8px"><b>发送键：</b>点中间「↵ 发送」，先把文字上屏，再让电脑按下 <b>Enter</b>（适合提交/确认），随后自动清空。</li>
                 <li style="margin-bottom:8px"><b>回车换行：</b>输入框内按回车为换行，电脑端相当于按下 <b style="background:#eee;padding:0 4px;border-radius:4px">Shift + Enter</b>。</li>
-                <li style="margin-bottom:8px"><b>如何清空：</b>手机点「清空」或电脑按 <b style="background:#eee;padding:0 4px;border-radius:4px">F9</b> 均可。</li>
+                <li style="margin-bottom:8px"><b>如何清空：</b>手机点「清空」会同时删除手机输入框和电脑端已上屏文本；电脑按 <b style="background:#eee;padding:0 4px;border-radius:4px">F9</b> 或自动清空仅清空手机输入框，不删除电脑端内容。</li>
                 <li style="margin-bottom:8px"><b>发送历史：</b>每按一次「发送」会保存一条记录；点左下「🕘 历史」可选某条，清空当前文本框后填入，条数上限（默认 20，最多 1000）与一键清空都在「设置」中。</li>
                 <li style="margin-bottom:8px"><b>电脑介入（智能续写）：</b><br>当你操作电脑（打字/点击）后，手机会自动“翻篇”，下次输入将作为新段落发送，<b>不会</b>修改你刚才在电脑上编辑的内容。</li>
                 <li><b>设置小贴士：</b><br>
@@ -472,7 +474,7 @@ HTML_PAGE = '''<!DOCTYPE html>
         document.getElementById('settingsBtn').onclick = () => openModal('settingsModal');
         document.getElementById('helpBtn').onclick = () => openModal('helpModal');
         document.querySelectorAll('.modal-overlay').forEach(el => el.onclick = (e) => { if(e.target === el) closeModal(el.id); });
-        document.getElementById('clearBtn').onclick = performClearWithBlur;
+        document.getElementById('clearBtn').onclick = () => performClearWithBlur(true);
         sendBtn.onclick = performSend;
 
         const debounceDelayInput = document.getElementById('debounceDelay');
@@ -617,16 +619,22 @@ HTML_PAGE = '''<!DOCTYPE html>
             };
         }
 
-        function performClear() {
+        // clearPC=true（手动点「清空」）时同时删除 PC 端已上屏文本；
+        // 自动清空、F9 广播仍只清手机草稿，不影响 PC 内容。
+        function performClear(clearPC) {
             if(debounceTimer) clearTimeout(debounceTimer);
-            sendTextDiff();
+            if(clearPC && ws && ws.readyState === 1) {
+                ws.send(JSON.stringify({ type: 'clear_text' }));
+            } else {
+                sendTextDiff();
+                if(ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'reset' }));
+            }
             input.value = ''; ignoreLength = 0; lastSentText = '';
-            if(ws && ws.readyState===1) ws.send(JSON.stringify({ type: 'reset' }));
             if(autoClearTimer) { clearInterval(autoClearTimer); timer.textContent=''; }
         }
 
-        function performClearWithBlur() {
-            performClear(); input.blur();
+        function performClearWithBlur(clearPC) {
+            performClear(clearPC); input.blur();
             requestAnimationFrame(() => requestAnimationFrame(() => input.focus()));
         }
 
@@ -758,19 +766,19 @@ def press_enter():
     finally:
         typing_in_progress = False
 
-def send_backspaces(count):
+def send_backspaces(count, interval=0.04):
     global typing_in_progress
     if count <= 0: return
     typing_in_progress = True
     try:
         for i in range(count):
             pyautogui.press('backspace')
-            if i < count - 1: time.sleep(0.04)
+            if i < count - 1: time.sleep(interval)
     finally: typing_in_progress = False
 
 async def handle_index(req): return web.Response(text=HTML_PAGE, content_type='text/html')
 async def handle_websocket(req):
-    global synced_text
+    global synced_text, onscreen_chars
     ws = web.WebSocketResponse()
     await ws.prepare(req)
     connected_clients.add(ws)
@@ -796,7 +804,17 @@ async def handle_websocket(req):
                     rebase_triggered = False  # 手机端有新输入，重置增量触发标志
                     if d_cnt: send_backspaces(d_cnt); print(f'⌫ {d_cnt}')
                     if add_txt: type_text(add_txt); print(f'⌨️ {add_txt}')
+                    onscreen_chars = max(0, onscreen_chars - d_cnt) + len(add_txt)
                     synced_text = new_txt
+                elif data.get('type') == 'clear_text':
+                    # 手机端手动点「清空」：删除 PC 端已上屏文本并重置同步状态
+                    n = onscreen_chars
+                    if n > 0:
+                        send_backspaces(n, interval=0.015)
+                        print(f'🧹 清空电脑端文本 ({n} 字)')
+                    onscreen_chars = 0
+                    synced_text = ""
+                    pending_strip_punctuation = True
                 elif data.get('type') == 'enter':
                     sent_text = data.get('text', '')
                     press_enter()
@@ -807,6 +825,7 @@ async def handle_websocket(req):
                     print('-' * 50)
                 elif data.get('type') == 'reset':
                     synced_text = ""
+                    onscreen_chars = 0
                     pending_strip_punctuation = True  # 清空后下次输入需要检查标点
                     print('🔄 重置')
     finally: connected_clients.discard(ws); client_configs.pop(ws, None); print('📱 断开')
@@ -823,11 +842,12 @@ async def broadcast_rebase():
         except: pass
 
 def reset_synced_text():
-    global synced_text, rebase_triggered, pending_strip_punctuation
+    global synced_text, onscreen_chars, rebase_triggered, pending_strip_punctuation
     if typing_in_progress: return
     if rebase_triggered: return  # 已触发过增量模式，等待手机端新输入后再允许触发
     if synced_text:
         synced_text = ""
+        onscreen_chars = 0
         rebase_triggered = True  # 标记已触发
         pending_strip_punctuation = True  # 下次输入需要检查标点
         print('🔄 电脑端输入，触发增量同步')
