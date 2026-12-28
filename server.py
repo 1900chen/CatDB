@@ -8,7 +8,7 @@
   4. 设置中新增「原字体 ↔ 思源黑体（Noto Sans SC，在线加载）」双向切换（localStorage 持久化）；
   5. 发送历史：每次点击发送键记录一条，可在历史弹窗点击回填（先清空再填充），上限 1~1000 可设置（默认 20），设置里支持一键清空；设置按钮移至右上角状态徽章右侧并缩小。
   6. PC 端日志：点击发送后打印一条带时间戳的完整发送内容；
-  7. 清空按钮联动：手机点「清空」时通过 clear_text 消息删除 PC 端已上屏文本（自动清空、F9 热键、发送键后清空保持原行为）。
+  7. 清空与清屏并存：恢复原「清空」按钮（只清手机草稿），新增「清屏」按钮通过 clear_text 消息删除 PC 端已上屏文本（自动清空、F9 热键、发送键后清空保持原行为）。
 """
 
 import asyncio
@@ -36,7 +36,7 @@ pyautogui.PAUSE = 0
 connected_clients = set()
 client_configs = {}
 synced_text = ""
-onscreen_chars = 0  # 已上屏到 PC 的字符数（供「清空」按钮回退删除）
+onscreen_chars = 0  # 已上屏到 PC 的字符数（供「清屏」按钮回退删除）
 main_loop = None
 typing_in_progress = False
 rebase_triggered = False  # 标记是否已触发增量模式，避免重复触发
@@ -229,15 +229,27 @@ HTML_PAGE = '''<!DOCTYPE html>
 
         .capsule-btn {
             background: var(--btn-bg); border: 2px solid #EFEBE9; color: var(--text-main);
-            height: 48px; width: 100px; border-radius: 24px;
+            height: 44px; min-width: 78px; padding: 0 12px; border-radius: 22px;
             display: flex; align-items: center; justify-content: center;
-            gap: 6px; font-size: 17px; font-family: inherit;
+            gap: 5px; font-size: 15px; font-family: inherit; white-space: nowrap;
             box-shadow: 0 4px 0 #D7CCC8; cursor: pointer;
             margin-bottom: 22px; transition: all 0.1s;
         }
         .capsule-btn:active { transform: translateY(4px); box-shadow: none; }
         .capsule-btn.clear { background: var(--accent-orange); color: #fff; border-color: #FFA726; box-shadow: 0 4px 0 #EF6C00; }
         .capsule-btn.clear:active { box-shadow: none; }
+        .capsule-btn.small {
+            height: 38px; min-width: 0; padding: 0 9px; border-radius: 19px;
+            font-size: 13px; gap: 3px; box-shadow: 0 3px 0 #D7CCC8;
+        }
+        .capsule-btn.small:active { transform: translateY(3px); }
+        .capsule-btn.small.clear { box-shadow: 0 3px 0 #EF6C00; }
+        .capsule-btn.wipe {
+            background: #E53935; color: #fff; border-color: #EF5350; box-shadow: 0 3px 0 #B71C1C;
+        }
+        .capsule-btn.wipe:active { box-shadow: none; }
+        .right-actions { display: flex; align-items: center; gap: 6px; margin-bottom: 22px; }
+        .right-actions .capsule-btn { margin-bottom: 0; }
 
         /* === 发送按钮（替换原猫猫动画） === */
         .send-btn {
@@ -384,7 +396,10 @@ HTML_PAGE = '''<!DOCTYPE html>
             <span>发送</span>
         </button>
 
-        <button class="capsule-btn clear" id="clearBtn"><span>🗑️</span> 清空</button>
+        <div class="right-actions">
+            <button class="capsule-btn small clear" id="clearBtn" type="button" title="仅清空手机输入框"><span>🗑️</span> 清空</button>
+            <button class="capsule-btn small wipe" id="wipeBtn" type="button" title="清空手机输入框并删除电脑端已上屏文本"><span>🧹</span> 清屏</button>
+        </div>
     </div>
 
     <div class="paper-card">
@@ -448,7 +463,7 @@ HTML_PAGE = '''<!DOCTYPE html>
                 <li style="margin-bottom:8px"><b>基本用法：</b>在横线纸上语音或打字，文字会实时“飞”到电脑光标处。</li>
                 <li style="margin-bottom:8px"><b>发送键：</b>点中间「↵ 发送」，先把文字上屏，再让电脑按下 <b>Enter</b>（适合提交/确认），随后自动清空。</li>
                 <li style="margin-bottom:8px"><b>回车换行：</b>输入框内按回车为换行，电脑端相当于按下 <b style="background:#eee;padding:0 4px;border-radius:4px">Shift + Enter</b>。</li>
-                <li style="margin-bottom:8px"><b>如何清空：</b>手机点「清空」会同时删除手机输入框和电脑端已上屏文本；电脑按 <b style="background:#eee;padding:0 4px;border-radius:4px">F9</b> 或自动清空仅清空手机输入框，不删除电脑端内容。</li>
+                <li style="margin-bottom:8px"><b>如何清空：</b>「🗑️ 清空」仅清空手机输入框，不删除电脑端已上屏文字；「🧹 清屏」会同时删除手机输入框和电脑端尚未提交的已上屏文本；电脑按 <b style="background:#eee;padding:0 4px;border-radius:4px">F9</b> 或自动清空也只清手机输入框。</li>
                 <li style="margin-bottom:8px"><b>发送历史：</b>每按一次「发送」会保存一条记录；点左下「🕘 历史」可选某条，清空当前文本框后填入，条数上限（默认 20，最多 1000）与一键清空都在「设置」中。</li>
                 <li style="margin-bottom:8px"><b>电脑介入（智能续写）：</b><br>当你操作电脑（打字/点击）后，手机会自动“翻篇”，下次输入将作为新段落发送，<b>不会</b>修改你刚才在电脑上编辑的内容。</li>
                 <li><b>设置小贴士：</b><br>
@@ -474,7 +489,8 @@ HTML_PAGE = '''<!DOCTYPE html>
         document.getElementById('settingsBtn').onclick = () => openModal('settingsModal');
         document.getElementById('helpBtn').onclick = () => openModal('helpModal');
         document.querySelectorAll('.modal-overlay').forEach(el => el.onclick = (e) => { if(e.target === el) closeModal(el.id); });
-        document.getElementById('clearBtn').onclick = () => performClearWithBlur(true);
+        document.getElementById('clearBtn').onclick = () => performClearWithBlur();
+        document.getElementById('wipeBtn').onclick = () => performClearWithBlur(true);
         sendBtn.onclick = performSend;
 
         const debounceDelayInput = document.getElementById('debounceDelay');
@@ -619,8 +635,8 @@ HTML_PAGE = '''<!DOCTYPE html>
             };
         }
 
-        // clearPC=true（手动点「清空」）时同时删除 PC 端已上屏文本；
-        // 自动清空、F9 广播仍只清手机草稿，不影响 PC 内容。
+        // clearPC=true（点「清屏」）时同时删除 PC 端已上屏文本；
+        // 「清空」、自动清空、F9 广播仍只清手机草稿，不影响 PC 内容。
         function performClear(clearPC) {
             if(debounceTimer) clearTimeout(debounceTimer);
             if(clearPC && ws && ws.readyState === 1) {
@@ -807,11 +823,11 @@ async def handle_websocket(req):
                     onscreen_chars = max(0, onscreen_chars - d_cnt) + len(add_txt)
                     synced_text = new_txt
                 elif data.get('type') == 'clear_text':
-                    # 手机端手动点「清空」：删除 PC 端已上屏文本并重置同步状态
+                    # 手机端点「清屏」：删除 PC 端已上屏文本并重置同步状态
                     n = onscreen_chars
                     if n > 0:
                         send_backspaces(n, interval=0.015)
-                        print(f'🧹 清空电脑端文本 ({n} 字)')
+                        print(f'🧹 清屏：删除电脑端文本 ({n} 字)')
                     onscreen_chars = 0
                     synced_text = ""
                     pending_strip_punctuation = True
