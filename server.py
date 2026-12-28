@@ -7,7 +7,8 @@
   3. 输入框回车改为换行（PC 端按物理 Shift+Enter）；
   4. 设置中新增「原字体 ↔ 思源黑体（Noto Sans SC，在线加载）」双向切换（localStorage 持久化）；
   5. 发送历史：每次点击发送键记录一条，可在历史弹窗点击回填（先清空再填充），上限 1~1000 可设置（默认 20），设置里支持一键清空；设置按钮移至右上角状态徽章右侧并缩小。
-  6. PC 端日志：点击发送后打印一条带时间戳的完整发送内容。
+  6. PC 端日志：点击发送后打印一条带时间戳的完整发送内容；
+  7. 软键盘遮挡应对（A+B）：viewport 增加 interactive-widget=resizes-content 并以 visualViewport 动态收缩 body 高度，输入框底部留两行空白且输入时自动把光标行滚到可见区。
 """
 
 import asyncio
@@ -45,7 +46,7 @@ HTML_PAGE = '''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <title>豆包喵喵</title>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=ZCOOL+KuaiLe&display=swap" rel="stylesheet">
     <style>
@@ -72,6 +73,7 @@ HTML_PAGE = '''<!DOCTYPE html>
             background-color: var(--bg-color);
             color: var(--text-main);
             height: 100vh;
+            height: 100dvh;
             display: flex;
             flex-direction: column;
             padding: 12px 14px;
@@ -278,6 +280,10 @@ HTML_PAGE = '''<!DOCTYPE html>
             
             /* 顶部留白大幅减小，让文字靠近猫猫 */
             padding-top: var(--header-height);
+            /* 底部留两行空白：光标行滚到底部时仍与软键盘保持距离 */
+            padding-bottom: calc(var(--line-height) * 2);
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
             
             background-image: 
                 linear-gradient(to bottom, var(--card-bg) var(--header-height), transparent var(--header-height)),
@@ -445,7 +451,7 @@ HTML_PAGE = '''<!DOCTYPE html>
             <ul style="padding-left: 20px; line-height: 1.6; font-size: 14px; color: var(--text-main);">
                 <li style="margin-bottom:8px"><b>基本用法：</b>在横线纸上语音或打字，文字会实时“飞”到电脑光标处。</li>
                 <li style="margin-bottom:8px"><b>发送键：</b>点中间「↵ 发送」，先把文字上屏，再让电脑按下 <b>Enter</b>（适合提交/确认），随后自动清空。</li>
-                <li style="margin-bottom:8px"><b>回车换行：</b>输入框内按回车为换行，电脑端相当于按下 <b style="background:#eee;padding:0 4px;border-radius:4px">Shift + Enter</b>。</li>
+                <li style="margin-bottom:8px"><b>回车换行：</b>输入框内按回车为换行，电脑端相当于按下 <b style="background:#eee;padding:0 4px;border-radius:4px">Shift + Enter</b>；长文本可上下滚动，输入时会自动把光标行滚到软键盘上方。</li>
                 <li style="margin-bottom:8px"><b>如何清空：</b>手机点「清空」或电脑按 <b style="background:#eee;padding:0 4px;border-radius:4px">F9</b> 均可。</li>
                 <li style="margin-bottom:8px"><b>发送历史：</b>每按一次「发送」会保存一条记录；点左下「🕘 历史」可选某条，清空当前文本框后填入，条数上限（默认 20，最多 1000）与一键清空都在「设置」中。</li>
                 <li style="margin-bottom:8px"><b>电脑介入（智能续写）：</b><br>当你操作电脑（打字/点击）后，手机会自动“翻篇”，下次输入将作为新段落发送，<b>不会</b>修改你刚才在电脑上编辑的内容。</li>
@@ -465,6 +471,49 @@ HTML_PAGE = '''<!DOCTYPE html>
         const timer = document.getElementById('timer');
         const sendBtn = document.getElementById('sendBtn');
         const catAnim = document.getElementById('catAnim');
+
+        // === A：可视高度随软键盘收缩，避免 textarea 下半部被输入法挡住 ===
+        let lastBodyHeight = 0;
+        function syncViewportHeight() {
+            const vv = window.visualViewport;
+            if(vv) {
+                const h = Math.round(vv.height);
+                if(h > 100 && Math.abs(h - lastBodyHeight) > 1) {
+                    document.body.style.height = h + 'px';
+                    lastBodyHeight = h;
+                }
+                if(vv.offsetTop) window.scrollTo(0, 0);
+            }
+            requestAnimationFrame(keepCaretVisible);
+        }
+        // === B：输入时把光标行滚到可见区（距底部约 2 行），不贴着键盘 ===
+        function keepCaretVisible() {
+            if(!input || document.activeElement !== input) return;
+            const pos = input.selectionEnd || 0;
+            const lineIndex = input.value.slice(0, pos).split('\\n').length - 1;
+            const cs = getComputedStyle(input);
+            const lh = parseFloat(cs.lineHeight) || 36;
+            const padTop = parseFloat(cs.paddingTop) || 0;
+            const caretY = padTop + lineIndex * lh;
+            const viewTop = input.scrollTop;
+            const viewBottom = viewTop + input.clientHeight;
+            if(caretY < viewTop + lh || caretY + lh > viewBottom - lh * 2) {
+                const targetTop = Math.max(0, Math.min(
+                    caretY + lh * 3 - input.clientHeight,
+                    input.scrollHeight - input.clientHeight
+                ));
+                input.scrollTop = targetTop;
+            }
+        }
+        if(window.visualViewport) {
+            window.visualViewport.addEventListener('resize', syncViewportHeight);
+            window.visualViewport.addEventListener('scroll', syncViewportHeight);
+        }
+        window.addEventListener('resize', syncViewportHeight);
+        input.addEventListener('focus', () => setTimeout(keepCaretVisible, 50));
+        input.addEventListener('compositionupdate', () => requestAnimationFrame(keepCaretVisible));
+        input.addEventListener('keyup', () => requestAnimationFrame(keepCaretVisible));
+        syncViewportHeight();
         
         function openModal(id) { document.getElementById(id).style.display = 'flex'; }
         function closeModal(id) { document.getElementById(id).style.display = 'none'; }
@@ -538,6 +587,8 @@ HTML_PAGE = '''<!DOCTYPE html>
             if(ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'reset' }));
             input.value = text; ignoreLength = 0; lastSentText = '';
             catAnim.classList.add('typing');
+            input.setSelectionRange(text.length, text.length);
+            requestAnimationFrame(keepCaretVisible);
             const delay = parseInt(debounceDelayInput.value) || 500;
             debounceTimer = setTimeout(() => { sendTextDiff(); catAnim.classList.remove('typing'); }, delay);
             closeModal('historyModal');
@@ -620,7 +671,7 @@ HTML_PAGE = '''<!DOCTYPE html>
         function performClear() {
             if(debounceTimer) clearTimeout(debounceTimer);
             sendTextDiff();
-            input.value = ''; ignoreLength = 0; lastSentText = '';
+            input.value = ''; ignoreLength = 0; lastSentText = ''; input.scrollTop = 0;
             if(ws && ws.readyState===1) ws.send(JSON.stringify({ type: 'reset' }));
             if(autoClearTimer) { clearInterval(autoClearTimer); timer.textContent=''; }
         }
@@ -646,11 +697,11 @@ HTML_PAGE = '''<!DOCTYPE html>
             // 先失焦让输入法收起组合态，再清空，避免候选词在清空之后回填
             suppressInputUntil = Date.now() + 250;
             input.blur();
-            input.value = ''; ignoreLength = 0; lastSentText = '';
+            input.value = ''; ignoreLength = 0; lastSentText = ''; input.scrollTop = 0;
             catAnim.classList.remove('typing');
             requestAnimationFrame(() => requestAnimationFrame(() => input.focus()));
             setTimeout(() => {
-                input.value = ''; ignoreLength = 0; lastSentText = '';
+                input.value = ''; ignoreLength = 0; lastSentText = ''; input.scrollTop = 0;
                 catAnim.classList.remove('typing');
             }, 60);
         }
@@ -662,6 +713,7 @@ HTML_PAGE = '''<!DOCTYPE html>
                 return;
             }
             catAnim.classList.add('typing');
+            requestAnimationFrame(keepCaretVisible);
             const delay = parseInt(debounceDelayInput.value) || 500;
             if(debounceTimer) clearTimeout(debounceTimer);
             debounceTimer = setTimeout(() => {
